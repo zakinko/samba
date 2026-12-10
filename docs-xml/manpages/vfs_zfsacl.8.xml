@@ -136,6 +136,43 @@
 		</listitem>
 		</varlistentry>
 
+		<varlistentry>
+		<term>zfsacl:extended who = [yes|no]</term>
+		<listitem>
+		<para>Where ZFS implements OWNER_RIGHTS@, CREATOR_OWNER@ and
+		CREATOR_GROUP@ of draft-ietf-nfsv4-acls-update (tentatively), the
+		ACL interface used before leaves out entries with them and keeps
+		them when the ACL is set. If enabled, the module reads and stores
+		the whole ACL instead, and maps OWNER_RIGHTS@ to the OWNER RIGHTS
+		SID (S-1-3-4), and CREATOR_OWNER@ and CREATOR_GROUP@ to CREATOR
+		OWNER (S-1-3-0) and CREATOR GROUP (S-1-3-1). Where ZFS does not
+		have them, the module works as before, and refuses an ACL given
+		with one of those SIDs mapped.</para>
+
+		<para>Following is the behaviour of Samba for different values : </para>
+		<itemizedlist>
+		<listitem><para><command>yes (default)</command></para></listitem>
+		<listitem><para><command>no</command> - Use the interface used
+		before, which neither shows nor removes those entries</para></listitem>
+		</itemizedlist>
+		</listitem>
+		</varlistentry>
+
+		<varlistentry>
+		<term>nfs4:creator who = [yes|no]</term>
+		<listitem>
+		<para>With <emphasis>zfsacl:extended who</emphasis>, store an
+		inheritable entry for CREATOR OWNER or CREATOR GROUP as
+		CREATOR_OWNER@ or CREATOR_GROUP@, which inherit as the user who
+		creates the file or its group, as on Windows. If disabled, store it
+		as an inherit-only OWNER@ or GROUP@, which inherit as the owner of
+		the file and follow it, as before.</para>
+		<itemizedlist>
+		<listitem><para><command>yes</command></para></listitem>
+		<listitem><para><command>no (default)</command></para></listitem>
+		</itemizedlist>
+		</listitem>
+		</varlistentry>
 
 	</variablelist>
 </refsect1>

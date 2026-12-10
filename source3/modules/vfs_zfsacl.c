@@ -36,12 +36,48 @@
 
 #define ZFSACL_MODULE_NAME "zfsacl"
 
+/*
+ * OWNER_RIGHTS@, CREATOR_OWNER@ and CREATOR_GROUP@ of
+ * draft-ietf-nfsv4-acls-update, where ZFS implements them (tentatively):
+ * ACE_GETACL and ACE_SETACL leave those entries out and keep the ones a
+ * file has; ACE_GETACLX and ACE_SETACLX have the whole ACL, and fail
+ * with ENOSYS where the system or the dataset does not.
+ */
+#if defined(ACE_GETACLX) && defined(ACE_OWNER_RIGHTS) && defined(ACE_CREATOR)
+#define ZFSACL_EXTENDED_WHO 1
+#endif
+
 struct zfsacl_config_data {
 	struct smbacl4_vfs_params nfs4_params;
 	bool zfsacl_map_dacl_protected;
 	bool zfsacl_denymissingspecial;
 	bool zfsacl_block_special;
 };
+
+#ifdef ZFSACL_EXTENDED_WHO
+/*
+ * facl() with the command for the whole ACL where the share may store the
+ * entries and ZFS has it, else with the old one.  A share that may not
+ * must not read them either, or storing back what it read would drop them.
+ */
+static int zfsacl_facl(struct zfsacl_config_data *config,
+		       int fd, int cmd, int cnt, void *buf, bool *whole)
+{
+	int xcmd = cmd == ACE_GETACL ? ACE_GETACLX :
+		   cmd == ACE_SETACL ? ACE_SETACLX : ACE_GETACLXCNT;
+	int ret;
+
+	if (config->nfs4_params.extended_who) {
+		ret = facl(fd, xcmd, cnt, buf);
+		if (ret != -1 || errno != ENOSYS) {
+			*whole = true;
+			return ret;
+		}
+	}
+	*whole = false;
+	return facl(fd, cmd, cnt, buf);
+}
+#endif
 
 /* zfs_get_nt_acl()
  * read the local file's acls and return it in NT form
@@ -90,6 +126,9 @@ static NTSTATUS zfs_get_nt_acl_common(struct connection_struct *conn,
 
 		aceprop.aceType  = (uint32_t) acebuf[i].a_type;
 		aceprop.aceFlags = (uint32_t) acebuf[i].a_flags;
+#ifdef ZFSACL_EXTENDED_WHO
+		aceprop.aceFlags &= ~(ACE_OWNER_RIGHTS|ACE_CREATOR);
+#endif
 		aceprop.aceMask  = (uint32_t) acebuf[i].a_access_mask;
 		aceprop.who.id   = (uint32_t) acebuf[i].a_who;
 
@@ -110,6 +149,12 @@ static NTSTATUS zfs_get_nt_acl_common(struct connection_struct *conn,
 		}
 
 		special = acebuf[i].a_flags & (ACE_OWNER|ACE_GROUP|ACE_EVERYONE);
+#ifdef ZFSACL_EXTENDED_WHO
+		/* Not given DELETE_CHILD below: it would be stored back */
+		if (acebuf[i].a_flags & (ACE_OWNER_RIGHTS|ACE_CREATOR)) {
+			special = 0;
+		}
+#endif
 
 		if (is_dir &&
 		    (aceprop.aceMask & SMB_ACE4_ADD_FILE) &&
@@ -122,6 +167,18 @@ static NTSTATUS zfs_get_nt_acl_common(struct connection_struct *conn,
 		if (aceprop.aceFlags & ACE_INHERITED_ACE) {
 			inherited_is_present = true;
 		}
+#endif
+#ifdef ZFSACL_EXTENDED_WHO
+		if (acebuf[i].a_flags & ACE_OWNER_RIGHTS) {
+			aceprop.flags = SMB_ACE4_ID_SPECIAL;
+			aceprop.who.special_id = SMB_ACE4_WHO_OWNER_RIGHTS;
+		} else if (acebuf[i].a_flags & ACE_CREATOR) {
+			aceprop.flags = SMB_ACE4_ID_SPECIAL;
+			aceprop.who.special_id =
+				(acebuf[i].a_flags & ACE_OWNER) ?
+				SMB_ACE4_WHO_CREATOR_OWNER :
+				SMB_ACE4_WHO_CREATOR_GROUP;
+		} else
 #endif
 		switch(special) {
 		case(ACE_OWNER):
@@ -209,6 +266,18 @@ static bool zfs_process_smbacl(vfs_handle_struct *handle, files_struct *fsp,
 			case SMB_ACE4_WHO_GROUP:
 				acebuf[i].a_flags |= ACE_GROUP|ACE_IDENTIFIER_GROUP;
 				break;
+#ifdef ZFSACL_EXTENDED_WHO
+			case SMB_ACE4_WHO_OWNER_RIGHTS:
+				acebuf[i].a_flags |= ACE_OWNER|ACE_OWNER_RIGHTS;
+				break;
+			case SMB_ACE4_WHO_CREATOR_OWNER:
+				acebuf[i].a_flags |= ACE_OWNER|ACE_CREATOR;
+				break;
+			case SMB_ACE4_WHO_CREATOR_GROUP:
+				acebuf[i].a_flags |= ACE_GROUP|ACE_IDENTIFIER_GROUP|
+						     ACE_CREATOR;
+				break;
+#endif
 			default:
 				DEBUG(8, ("unsupported special_id %d\n", \
 					aceprop->who.special_id));
@@ -240,7 +309,16 @@ static bool zfs_process_smbacl(vfs_handle_struct *handle, files_struct *fsp,
 		errno = EBADF;
 		return false;
 	}
+#ifdef ZFSACL_EXTENDED_WHO
+	{
+		bool whole;
+
+		rv = zfsacl_facl(config, fd, ACE_SETACL, naces, acebuf,
+				 &whole);
+	}
+#else
 	rv = facl(fd, ACE_SETACL, naces, acebuf);
+#endif
 	if (rv != 0) {
 		if(errno == ENOSYS) {
 			DEBUG(9, ("acl(ACE_SETACL, %s): Operation is not "
@@ -279,19 +357,27 @@ static NTSTATUS zfs_set_nt_acl(vfs_handle_struct *handle, files_struct *fsp,
 }
 
 static int fget_zfsacl(TALLOC_CTX *mem_ctx,
+		       struct zfsacl_config_data *config,
 		       struct files_struct *fsp,
 		       ace_t **outbuf)
 {
 	int naces, rv;
 	ace_t *acebuf = NULL;
 	int fd;
+#ifdef ZFSACL_EXTENDED_WHO
+	bool whole;
+#endif
 
 	fd = fsp_get_pathref_fd(fsp);
 	if (fd == -1) {
 		errno = EBADF;
 		return -1;
 	}
+#ifdef ZFSACL_EXTENDED_WHO
+	naces = zfsacl_facl(config, fd, ACE_GETACLCNT, 0, NULL, &whole);
+#else
 	naces = facl(fd, ACE_GETACLCNT, 0, NULL);
+#endif
 	if (naces == -1) {
 		int dbg_level = 10;
 
@@ -309,7 +395,12 @@ static int fget_zfsacl(TALLOC_CTX *mem_ctx,
 		return -1;
 	}
 
+#ifdef ZFSACL_EXTENDED_WHO
+	/* The same command as the count */
+	rv = facl(fd, whole ? ACE_GETACLX : ACE_GETACL, naces, acebuf);
+#else
 	rv = facl(fd, ACE_GETACL, naces, acebuf);
+#endif
 	if (rv == -1) {
 		DBG_DEBUG("acl(ACE_GETACL, %s): %s\n",
 			  fsp_str_dbg(fsp), strerror(errno));
@@ -339,7 +430,7 @@ static NTSTATUS zfsacl_fget_nt_acl(struct vfs_handle_struct *handle,
 
 	frame = talloc_stackframe();
 
-	naces = fget_zfsacl(talloc_tos(), fsp, &acebuf);
+	naces = fget_zfsacl(talloc_tos(), config, fsp, &acebuf);
 	if (naces == -1) {
 		status = map_nt_error_from_unix(errno);
 		TALLOC_FREE(frame);
@@ -475,6 +566,17 @@ static int zfsacl_connect(struct vfs_handle_struct *handle,
 		TALLOC_FREE(config);
 		return ret;
 	}
+
+#ifdef ZFSACL_EXTENDED_WHO
+	/*
+	 * The ACL is read and stored whole where ZFS has ACE_GETACLX and
+	 * ACE_SETACLX, and as before where it answers ENOSYS.  There an ACL
+	 * given with one of the entries is refused, as any other ACL the
+	 * dataset cannot hold.
+	 */
+	config->nfs4_params.extended_who = lp_parm_bool(SNUM(handle->conn),
+				"zfsacl", "extended who", true);
+#endif
 
 	SMB_VFS_HANDLE_SET_DATA(handle, config,
 				NULL, struct zfsacl_config_data,
