@@ -60,7 +60,7 @@ struct zfsacl_config_data {
  * entries and ZFS has it, else with the old one.  A share that may not
  * must not read them either, or storing back what it read would drop them.
  */
-static int zfsacl_facl(struct zfsacl_config_data *config,
+static int zfsacl_facl(struct zfsacl_config_data *config, const char *path,
 		       int fd, int cmd, int cnt, void *buf, bool *whole)
 {
 	int xcmd = cmd == ACE_GETACL ? ACE_GETACLX :
@@ -68,14 +68,15 @@ static int zfsacl_facl(struct zfsacl_config_data *config,
 	int ret;
 
 	if (config->nfs4_params.extended_who) {
-		ret = facl(fd, xcmd, cnt, buf);
+		ret = path != NULL ? acl(path, xcmd, cnt, buf) :
+				     facl(fd, xcmd, cnt, buf);
 		if (ret != -1 || errno != ENOSYS) {
 			*whole = true;
 			return ret;
 		}
 	}
 	*whole = false;
-	return facl(fd, cmd, cnt, buf);
+	return path != NULL ? acl(path, cmd, cnt, buf) : facl(fd, cmd, cnt, buf);
 }
 #endif
 
@@ -226,6 +227,8 @@ static bool zfs_process_smbacl(vfs_handle_struct *handle, files_struct *fsp,
 	bool must_add_empty_ace = false;
 	struct zfsacl_config_data *config = NULL;
 	int fd;
+	const char *path = NULL;
+	struct sys_proc_fd_path_buf pathbuf;
 
 	SMB_VFS_HANDLE_GET_DATA(handle, config,
 				struct zfsacl_config_data,
@@ -309,15 +312,26 @@ static bool zfs_process_smbacl(vfs_handle_struct *handle, files_struct *fsp,
 		errno = EBADF;
 		return false;
 	}
+	/*
+	 * The O_PATH descriptor of a pathref fsp reads the ACL, but FreeBSD
+	 * refuses to set one through it (EBADF).  Go by the name then, as
+	 * vfswrap_fsetxattr() does.
+	 */
+	if (fsp->fsp_flags.is_pathref) {
+		path = fsp->fsp_flags.have_proc_fds ?
+			sys_proc_fd_path(fd, &pathbuf) :
+			fsp->fsp_name->base_name;
+	}
 #ifdef ZFSACL_EXTENDED_WHO
 	{
 		bool whole;
 
-		rv = zfsacl_facl(config, fd, ACE_SETACL, naces, acebuf,
+		rv = zfsacl_facl(config, path, fd, ACE_SETACL, naces, acebuf,
 				 &whole);
 	}
 #else
-	rv = facl(fd, ACE_SETACL, naces, acebuf);
+	rv = path != NULL ? acl(path, ACE_SETACL, naces, acebuf) :
+			    facl(fd, ACE_SETACL, naces, acebuf);
 #endif
 	if (rv != 0) {
 		if(errno == ENOSYS) {
@@ -374,7 +388,7 @@ static int fget_zfsacl(TALLOC_CTX *mem_ctx,
 		return -1;
 	}
 #ifdef ZFSACL_EXTENDED_WHO
-	naces = zfsacl_facl(config, fd, ACE_GETACLCNT, 0, NULL, &whole);
+	naces = zfsacl_facl(config, NULL, fd, ACE_GETACLCNT, 0, NULL, &whole);
 #else
 	naces = facl(fd, ACE_GETACLCNT, 0, NULL);
 #endif
