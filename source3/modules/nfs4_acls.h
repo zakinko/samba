@@ -40,7 +40,14 @@ typedef union _SMB_NFS4_ACEWHOID_T {
 #define SMB_ACE4_WHO_ANONYMOUS     0x00000008 /*Accessed without any authentication. */
 #define SMB_ACE4_WHO_AUTHENTICATED 0x00000009 /*Any authenticated user (opposite of ANONYMOUS) */
 #define SMB_ACE4_WHO_SERVICE       0x0000000A /*Access from a system service. */
-#define SMB_ACE4_WHO_MAX		SMB_ACE4_WHO_SERVICE  /* largest valid ACE4_WHO */
+/*
+ * draft-ietf-nfsv4-acls-update, tentative.  Only a module that sets
+ * extended_who in smbacl4_vfs_params is given them to store.
+ */
+#define SMB_ACE4_WHO_OWNER_RIGHTS  0x0000000B /*The owner, in place of what the owner otherwise has. */
+#define SMB_ACE4_WHO_CREATOR_OWNER 0x0000000C /*Inherited as the user who creates the file. */
+#define SMB_ACE4_WHO_CREATOR_GROUP 0x0000000D /*Inherited as the group of the file created. */
+#define SMB_ACE4_WHO_MAX		SMB_ACE4_WHO_CREATOR_GROUP  /* largest valid ACE4_WHO */
 	uint32_t id;
 } SMB_NFS4_ACEWHOID_T;
 
@@ -113,6 +120,13 @@ struct smbacl4_vfs_params {
 	bool do_chown;
 	enum smbacl4_acedup_enum acedup;
 	bool map_full_control;
+	/*
+	 * Set by the module when what it stores to takes
+	 * SMB_ACE4_WHO_OWNER_RIGHTS, SMB_ACE4_WHO_CREATOR_OWNER and
+	 * SMB_ACE4_WHO_CREATOR_GROUP.
+	 */
+	bool extended_who;
+	bool creator_who;
 };
 
 int smbacl4_get_vfs_params(struct connection_struct *conn,

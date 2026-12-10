@@ -1854,6 +1854,196 @@ static void test_nfs4_to_dacl_remove_duplicate(void **state)
 	TALLOC_FREE(frame);
 }
 
+/*
+ * OWNER_RIGHTS@, CREATOR_OWNER@ and CREATOR_GROUP@ of
+ * draft-ietf-nfsv4-acls-update map to OWNER RIGHTS, CREATOR OWNER and
+ * CREATOR GROUP.
+ */
+static void test_extended_who_nfs4_to_dacl(void **state)
+{
+	struct dom_sid *sids = *state;
+	TALLOC_CTX *frame = talloc_stackframe();
+	struct SMB4ACL_T *nfs4_acl;
+	SMB_ACE4PROP_T nfs4_ace;
+	struct security_ace *dacl_aces;
+	int good_aces;
+	struct smbacl4_vfs_params params = {
+		.mode = e_simple,
+		.do_chown = true,
+		.acedup = e_merge,
+		.map_full_control = true,
+	};
+
+	nfs4_acl = smb_create_smb4acl(frame);
+	assert_non_null(nfs4_acl);
+
+	nfs4_ace = (SMB_ACE4PROP_T) {
+		.flags		= SMB_ACE4_ID_SPECIAL,
+		.who.special_id	= SMB_ACE4_WHO_OWNER_RIGHTS,
+		.aceType	= SMB_ACE4_ACCESS_ALLOWED_ACE_TYPE,
+		.aceFlags	= SMB_ACE4_FILE_INHERIT_ACE|
+				  SMB_ACE4_DIRECTORY_INHERIT_ACE,
+		.aceMask	= SMB_ACE4_READ_ACL,
+	};
+	assert_non_null(smb_add_ace4(nfs4_acl, &nfs4_ace));
+
+	nfs4_ace = (SMB_ACE4PROP_T) {
+		.flags		= SMB_ACE4_ID_SPECIAL,
+		.who.special_id	= SMB_ACE4_WHO_CREATOR_OWNER,
+		.aceType	= SMB_ACE4_ACCESS_ALLOWED_ACE_TYPE,
+		.aceFlags	= SMB_ACE4_FILE_INHERIT_ACE|
+				  SMB_ACE4_INHERIT_ONLY_ACE,
+		.aceMask	= SMB_ACE4_WRITE_DATA,
+	};
+	assert_non_null(smb_add_ace4(nfs4_acl, &nfs4_ace));
+
+	nfs4_ace = (SMB_ACE4PROP_T) {
+		.flags		= SMB_ACE4_ID_SPECIAL,
+		.who.special_id	= SMB_ACE4_WHO_CREATOR_GROUP,
+		.aceType	= SMB_ACE4_ACCESS_DENIED_ACE_TYPE,
+		.aceFlags	= SMB_ACE4_DIRECTORY_INHERIT_ACE|
+				  SMB_ACE4_INHERIT_ONLY_ACE,
+		.aceMask	= SMB_ACE4_READ_DATA,
+	};
+	assert_non_null(smb_add_ace4(nfs4_acl, &nfs4_ace));
+
+	assert_true(smbacl4_nfs42win(frame, &params, nfs4_acl,
+				     &sids[0], &sids[1], true,
+				     &dacl_aces, &good_aces));
+
+	assert_int_equal(good_aces, 3);
+	assert_non_null(dacl_aces);
+
+	assert_int_equal(dacl_aces[0].type, SEC_ACE_TYPE_ACCESS_ALLOWED);
+	assert_int_equal(dacl_aces[0].flags, SEC_ACE_FLAG_OBJECT_INHERIT|
+			 SEC_ACE_FLAG_CONTAINER_INHERIT);
+	assert_int_equal(dacl_aces[0].access_mask, SEC_STD_READ_CONTROL);
+	assert_true(dom_sid_equal(&dacl_aces[0].trustee,
+				  &global_sid_Owner_Rights));
+
+	assert_int_equal(dacl_aces[1].type, SEC_ACE_TYPE_ACCESS_ALLOWED);
+	assert_int_equal(dacl_aces[1].flags, SEC_ACE_FLAG_OBJECT_INHERIT|
+			 SEC_ACE_FLAG_INHERIT_ONLY);
+	assert_int_equal(dacl_aces[1].access_mask, SEC_FILE_WRITE_DATA);
+	assert_true(dom_sid_equal(&dacl_aces[1].trustee,
+				  &global_sid_Creator_Owner));
+
+	assert_int_equal(dacl_aces[2].type, SEC_ACE_TYPE_ACCESS_DENIED);
+	assert_int_equal(dacl_aces[2].flags, SEC_ACE_FLAG_CONTAINER_INHERIT|
+			 SEC_ACE_FLAG_INHERIT_ONLY);
+	assert_int_equal(dacl_aces[2].access_mask, SEC_FILE_READ_DATA);
+	assert_true(dom_sid_equal(&dacl_aces[2].trustee,
+				  &global_sid_Creator_Group));
+
+	TALLOC_FREE(frame);
+}
+
+/*
+ * OWNER RIGHTS is stored as OWNER_RIGHTS@ only where the module says it
+ * can be, and CREATOR OWNER and CREATOR GROUP as CREATOR_OWNER@ and
+ * CREATOR_GROUP@ only with nfs4:creator who as well.
+ */
+static void test_dacl_to_extended_who_nfs4(void **state)
+{
+	TALLOC_CTX *frame = talloc_stackframe();
+	struct SMB4ACL_T *nfs4_acl;
+	struct SMB4ACE_T *nfs4_ace_container;
+	SMB_ACE4PROP_T *nfs4_ace;
+	struct security_ace dacl_aces[3];
+	struct security_acl *dacl;
+	struct {
+		bool extended_who;
+		bool creator_who;
+		int naces;
+		uint32_t who[3];
+	} cases[] = {
+		{ true, true, 3, { SMB_ACE4_WHO_OWNER_RIGHTS,
+				   SMB_ACE4_WHO_CREATOR_OWNER,
+				   SMB_ACE4_WHO_CREATOR_GROUP } },
+		{ true, false, 3, { SMB_ACE4_WHO_OWNER_RIGHTS,
+				    SMB_ACE4_WHO_OWNER,
+				    SMB_ACE4_WHO_GROUP } },
+		{ false, true, 2, { SMB_ACE4_WHO_OWNER,
+				    SMB_ACE4_WHO_GROUP } },
+	};
+	size_t i;
+	int j;
+
+	init_sec_ace(&dacl_aces[0], &global_sid_Owner_Rights,
+		     SEC_ACE_TYPE_ACCESS_ALLOWED, SEC_STD_READ_CONTROL,
+		     SEC_ACE_FLAG_OBJECT_INHERIT|
+		     SEC_ACE_FLAG_CONTAINER_INHERIT);
+	init_sec_ace(&dacl_aces[1], &global_sid_Creator_Owner,
+		     SEC_ACE_TYPE_ACCESS_ALLOWED, SEC_FILE_WRITE_DATA,
+		     SEC_ACE_FLAG_OBJECT_INHERIT);
+	init_sec_ace(&dacl_aces[2], &global_sid_Creator_Group,
+		     SEC_ACE_TYPE_ACCESS_DENIED, SEC_FILE_READ_DATA,
+		     SEC_ACE_FLAG_CONTAINER_INHERIT);
+	dacl = make_sec_acl(frame, SECURITY_ACL_REVISION_ADS,
+			    ARRAY_SIZE(dacl_aces), dacl_aces);
+	assert_non_null(dacl);
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct smbacl4_vfs_params params = {
+			.mode = e_simple,
+			.do_chown = true,
+			.acedup = e_dontcare,
+			.map_full_control = true,
+			.extended_who = cases[i].extended_who,
+			.creator_who = cases[i].creator_who,
+		};
+
+		nfs4_acl = smbacl4_win2nfs4(frame, true, dacl, &params,
+					    1000, 1001);
+		assert_non_null(nfs4_acl);
+		assert_int_equal(smb_get_naces(nfs4_acl), cases[i].naces);
+
+		nfs4_ace_container = smb_first_ace4(nfs4_acl);
+		for (j = 0; j < cases[i].naces; j++) {
+			assert_non_null(nfs4_ace_container);
+			nfs4_ace = smb_get_ace4(nfs4_ace_container);
+			assert_int_equal(nfs4_ace->flags,
+					 SMB_ACE4_ID_SPECIAL);
+			assert_int_equal(nfs4_ace->who.special_id,
+					 cases[i].who[j]);
+			nfs4_ace_container =
+				smb_next_ace4(nfs4_ace_container);
+		}
+		assert_null(nfs4_ace_container);
+	}
+
+	/* The flags of the first case */
+	{
+		struct smbacl4_vfs_params params = {
+			.mode = e_simple,
+			.acedup = e_dontcare,
+			.extended_who = true,
+			.creator_who = true,
+		};
+		uint32_t flags[3] = {
+			SMB_ACE4_FILE_INHERIT_ACE|
+			SMB_ACE4_DIRECTORY_INHERIT_ACE,
+			SMB_ACE4_FILE_INHERIT_ACE|SMB_ACE4_INHERIT_ONLY_ACE,
+			SMB_ACE4_DIRECTORY_INHERIT_ACE|
+			SMB_ACE4_INHERIT_ONLY_ACE,
+		};
+
+		nfs4_acl = smbacl4_win2nfs4(frame, true, dacl, &params,
+					    1000, 1001);
+		assert_non_null(nfs4_acl);
+		nfs4_ace_container = smb_first_ace4(nfs4_acl);
+		for (j = 0; j < 3; j++) {
+			assert_non_null(nfs4_ace_container);
+			nfs4_ace = smb_get_ace4(nfs4_ace_container);
+			assert_int_equal(nfs4_ace->aceFlags, flags[j]);
+			nfs4_ace_container =
+				smb_next_ace4(nfs4_ace_container);
+		}
+	}
+
+	TALLOC_FREE(frame);
+}
+
 int main(int argc, char **argv)
 {
 	const struct CMUnitTest tests[] = {
@@ -1878,6 +2068,8 @@ int main(int argc, char **argv)
 		cmocka_unit_test(test_nfs4_to_dacl_idmap_type_both),
 		cmocka_unit_test(test_dacl_to_nfs4_idmap_type_both),
 		cmocka_unit_test(test_nfs4_to_dacl_remove_duplicate),
+		cmocka_unit_test(test_extended_who_nfs4_to_dacl),
+		cmocka_unit_test(test_dacl_to_extended_who_nfs4),
 	};
 
 	cmocka_set_message_output(CM_OUTPUT_SUBUNIT);

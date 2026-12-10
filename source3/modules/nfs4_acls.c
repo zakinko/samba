@@ -107,6 +107,9 @@ int smbacl4_get_vfs_params(struct connection_struct *conn,
 
 	params->map_full_control = lp_acl_map_full_control(SNUM(conn));
 
+	params->creator_who = lp_parm_bool(SNUM(conn), SMBACL4_PARAM_TYPE_NAME,
+		"creator who", false);
+
 	DEBUG(10, ("mode:%s, do_chown:%s, acedup: %s map full control:%s\n",
 		enum_smbacl4_modes[params->mode].name,
 		params->do_chown ? "true" : "false",
@@ -517,6 +520,15 @@ static bool smbacl4_nfs42win(TALLOC_CTX *mem_ctx,
 			case SMB_ACE4_WHO_EVERYONE:
 				sid_copy(&sid, &global_sid_World);
 				break;
+			case SMB_ACE4_WHO_OWNER_RIGHTS:
+				sid_copy(&sid, &global_sid_Owner_Rights);
+				break;
+			case SMB_ACE4_WHO_CREATOR_OWNER:
+				sid_copy(&sid, &global_sid_Creator_Owner);
+				break;
+			case SMB_ACE4_WHO_CREATOR_GROUP:
+				sid_copy(&sid, &global_sid_Creator_Group);
+				break;
 			default:
 				DEBUG(8, ("invalid special who id %d "
 					"ignored\n", ace->who.special_id));
@@ -917,6 +929,30 @@ static int nfs4_acl_add_sec_ace(bool is_directory,
 	if (dom_sid_equal(&ace_nt->trustee, &global_sid_World)) {
 		nfs4_ace.who.special_id = SMB_ACE4_WHO_EVERYONE;
 		nfs4_ace.flags |= SMB_ACE4_ID_SPECIAL;
+	} else if (params->extended_who &&
+		   dom_sid_equal(&ace_nt->trustee,
+				 &global_sid_Owner_Rights)) {
+		DBG_DEBUG("Map owner rights\n");
+		nfs4_ace.who.special_id = SMB_ACE4_WHO_OWNER_RIGHTS;
+		nfs4_ace.flags |= SMB_ACE4_ID_SPECIAL;
+	} else if (params->extended_who && params->creator_who &&
+		   (dom_sid_equal(&ace_nt->trustee,
+				  &global_sid_Creator_Owner) ||
+		    dom_sid_equal(&ace_nt->trustee,
+				  &global_sid_Creator_Group))) {
+		DBG_DEBUG("Map creator owner or group to its own who\n");
+		nfs4_ace.who.special_id =
+			dom_sid_equal(&ace_nt->trustee,
+				      &global_sid_Creator_Owner) ?
+			SMB_ACE4_WHO_CREATOR_OWNER :
+			SMB_ACE4_WHO_CREATOR_GROUP;
+		nfs4_ace.flags |= SMB_ACE4_ID_SPECIAL;
+		/* As below: only an inheriting entry has an effect. */
+		nfs4_ace.aceFlags |= SMB_ACE4_INHERIT_ONLY_ACE;
+		if (!(nfs4_ace.aceFlags & SMB_ACE4_DIRECTORY_INHERIT_ACE)
+		    && !(nfs4_ace.aceFlags & SMB_ACE4_FILE_INHERIT_ACE)) {
+			return 0;
+		}
 	} else if (params->mode!=e_special &&
 		   dom_sid_equal(&ace_nt->trustee,
 				 &global_sid_Creator_Owner)) {
