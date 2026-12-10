@@ -490,6 +490,28 @@ static int nfs4acl_connect(struct vfs_handle_struct *handle,
 						   "xattr_name",
 						   default_xattr_name);
 
+	/*
+	 * Where draft-ietf-nfsv4-acls-update is implemented (tentatively),
+	 * system.nfs4_acl and system.nfs4_dacl leave out OWNER_RIGHTS@,
+	 * CREATOR_OWNER@ and CREATOR_GROUP@, and keep the ones a file has
+	 * when they are set; system.nfs4_xdacl has the whole ACL, as
+	 * nfsacl41.  Only the "nfs" encoding has names for them.
+	 */
+	config->nfs4_params.extended_who = lp_parm_bool(
+		SNUM(handle->conn),
+		"nfs4acl_xattr",
+		"extended who",
+		config->encoding == NFS4ACL_ENCODING_NFS &&
+		config->nfs_version == ACL4_XATTR_VERSION_41 &&
+		strcmp(config->xattr_name, "system.nfs4_xdacl") == 0);
+	if (config->nfs4_params.extended_who &&
+	    config->encoding != NFS4ACL_ENCODING_NFS)
+	{
+		DBG_WARNING("\"nfs4acl_xattr:extended who\" needs "
+			    "\"nfs4acl_xattr:encoding = nfs\", ignored\n");
+		config->nfs4_params.extended_who = false;
+	}
+
 	config->nfs4_id_numeric = lp_parm_bool(SNUM(handle->conn),
 					       "nfs4acl_xattr",
 					       "nfs4_id_numeric",

@@ -65,6 +65,10 @@ static struct nfs4_to_smb4_id_map {
 	{"ANONYMOUS@",		SMB_ACE4_WHO_ANONYMOUS},
 	{"AUTHENTICATED@",	SMB_ACE4_WHO_AUTHENTICATED},
 	{"SERVICE@",		SMB_ACE4_WHO_SERVICE},
+	/* draft-ietf-nfsv4-acls-update, in system.nfs4_xdacl (tentative) */
+	{"OWNER_RIGHTS@",	SMB_ACE4_WHO_OWNER_RIGHTS},
+	{"CREATOR_OWNER@",	SMB_ACE4_WHO_CREATOR_OWNER},
+	{"CREATOR_GROUP@",	SMB_ACE4_WHO_CREATOR_GROUP},
 };
 
 static bool is_special_nfs4_id(const char *nfs4_id)
