@@ -166,10 +166,11 @@
 		CREATOR_OWNER@ or CREATOR_GROUP@, which inherit as the user who
 		creates the file or its group, as on Windows. If disabled, store it
 		as an inherit-only OWNER@ or GROUP@, which inherit as the owner of
-		the file and follow it, as before.</para>
+		the file and follow it, as before. Without extended who the
+		setting has no effect.</para>
 		<itemizedlist>
-		<listitem><para><command>yes</command></para></listitem>
-		<listitem><para><command>no (default)</command></para></listitem>
+		<listitem><para><command>yes (default)</command></para></listitem>
+		<listitem><para><command>no</command></para></listitem>
 		</itemizedlist>
 		</listitem>
 		</varlistentry>

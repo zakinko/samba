@@ -108,7 +108,7 @@ int smbacl4_get_vfs_params(struct connection_struct *conn,
 	params->map_full_control = lp_acl_map_full_control(SNUM(conn));
 
 	params->creator_who = lp_parm_bool(SNUM(conn), SMBACL4_PARAM_TYPE_NAME,
-		"creator who", false);
+		"creator who", true);
 
 	DEBUG(10, ("mode:%s, do_chown:%s, acedup: %s map full control:%s\n",
 		enum_smbacl4_modes[params->mode].name,
